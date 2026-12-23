@@ -22,6 +22,7 @@ const SourceFile = frontend.source_file.SourceFile;
 const sem = middle.semantic;
 
 const interner = middle.interner;
+const Interner = interner.Interner;
 const InternPool = interner.InternPool;
 const Span = interner.Span;
 
@@ -64,18 +65,21 @@ pub fn compileFile(init: Init, source: []const u8, file_name: []const u8) !void 
         return error.ParseError;
     }
 
-    var decorated_ast = try sem.analyze(init.gpa, &parse_tree.ast);
-    defer decorated_ast.deinit(init.gpa);
+    var var_interner: Interner = .{};
+    defer var_interner.deinit(init.gpa);
 
-    if (decorated_ast.errors.len > 0) {
-        try printSemanticErrorsToStderr(init, source_file, decorated_ast.errors, file_name);
+    const semantic_errors = try sem.analyze(init.gpa, &parse_tree.ast, &var_interner);
+    defer init.gpa.free(semantic_errors);
+
+    if (semantic_errors.len > 0) {
+        try printSemanticErrorsToStderr(init, source_file, semantic_errors, file_name);
         return error.SemanticError;
     }
 
     var ssa: backend.ssa.Ssa = .{
         .allocator = init.gpa,
         .ast = &parse_tree.ast,
-        .decorated = &decorated_ast.decorated,
+        .interner = &var_interner,
     };
     defer ssa.deinit();
 

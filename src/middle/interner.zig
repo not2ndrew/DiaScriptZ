@@ -9,32 +9,6 @@ pub const Span = struct {
     len: u32,
 };
 
-// Inst in DiaIR will be responsible for ownership of IdentIds.
-// To get the id, we need the Interner table.
-pub const InternPool = struct {
-    bytes: []const u8,
-    ident_spans: []const Span,
-    texts: []const u8,
-    text_spans: []const Span,
-
-    pub fn deinit(self: *InternPool, allocator: Allocator) void {
-        allocator.free(self.bytes);
-        allocator.free(self.ident_spans);
-        allocator.free(self.texts);
-        allocator.free(self.text_spans);
-    }
-
-    pub fn getIdent(self: *InternPool, id: IdentId) []const u8 {
-        const span = self.ident_spans[id];
-        return self.bytes[span.start .. span.start + span.len];
-    }
-
-    pub fn getText(self: *InternPool, id: IdentId) []const u8 {
-        const span = self.text_spans[id];
-        return self.texts[span.start .. span.start + span.len];
-    }
-};
-
 pub const Interner = @This();
 
 // Ident_table is global hashmap for all identifiers such as:
@@ -55,15 +29,6 @@ pub fn deinit(self: *Interner, allocator: Allocator) void {
     self.ident_spans.deinit(allocator);
     self.texts.deinit(allocator);
     self.text_spans.deinit(allocator);
-}
-
-pub fn finalize(self: *Interner, allocator: Allocator) !InternPool {
-    return .{
-        .bytes = try self.bytes.toOwnedSlice(allocator),
-        .ident_spans = try self.ident_spans.toOwnedSlice(allocator),
-        .texts = try self.texts.toOwnedSlice(allocator),
-        .text_spans = try self.text_spans.toOwnedSlice(allocator),
-    };
 }
 
 pub fn intern(self: *Interner, allocator: Allocator, name: []const u8) !IdentId {
@@ -105,4 +70,8 @@ pub fn getIdent(self: *Interner, id: IdentId) []const u8 {
 pub fn getText(self: *Interner, id: IdentId) []const u8 {
     const span = self.text_spans.items[id];
     return self.texts.items[span.start .. span.start + span.len];
+}
+
+pub fn getId(self: *const Interner, name: []const u8) ?IdentId {
+    return self.table.get(name);
 }

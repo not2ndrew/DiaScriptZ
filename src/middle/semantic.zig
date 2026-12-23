@@ -69,26 +69,6 @@ pub const Error = struct {
     };
 };
 
-pub const DecoratedAst = struct {
-    decorated: Decorated,
-    errors: []const Error,
-
-    pub fn deinit(ast: *DecoratedAst, allocator: Allocator) void {
-        allocator.free(ast.decorated.symbols);
-        allocator.free(ast.decorated.kinds);
-        allocator.free(ast.decorated.jump_labels);
-        ast.decorated.pool.deinit(allocator);
-        allocator.free(ast.errors);
-    }
-
-    pub const Decorated = struct {
-        symbols: []const IdentId,
-        kinds: []const SymbolKind,
-        jump_labels: []const IdentId,
-        pool: InternPool,
-    };
-};
-
 // Program variables and jump variables are handled differently.
 // Program variables must be declared first before using it.
 // Jump variables are forward declarations and must require a label block to connect.
@@ -101,67 +81,72 @@ allocator: Allocator,
 ast: *const Ast,
 errors: std.ArrayList(Error) = .empty,
 
-interner: Interner = .{},
+interner: *Interner,
 
 // symbol_table is local hashmap for all declaration variable, labels, and speakers.
 symbol_table: SymbolTable = .empty,
-symbols: std.ArrayList(IdentId) = .empty,
-kinds: std.ArrayList(SymbolKind) = .empty,
 
-scope_stack: std.ArrayList(u32) = .empty,
+scope_stack: [MAX_NUM_SCOPES]u32 = @splat(0),
+scope_declarations: std.ArrayList(IdentId) = .empty,
+
 unresolved_jumps: std.ArrayList(UnresolvedJump) = .empty,
 resolved_jumps: std.ArrayList(IdentId) = .empty,
+
 initializing_symbol: ?IdentId = null,
+scope_stack_len: u2 = 0,
 
 pub fn deinit(sem: *Semantic) void {
     sem.errors.deinit(sem.allocator);
-    sem.interner.deinit(sem.allocator);
     sem.symbol_table.deinit(sem.allocator);
-    sem.symbols.deinit(sem.allocator);
-    sem.kinds.deinit(sem.allocator);
-    sem.scope_stack.deinit(sem.allocator);
+    sem.scope_declarations.deinit(sem.allocator);
     sem.unresolved_jumps.deinit(sem.allocator);
     sem.resolved_jumps.deinit(sem.allocator);
 }
 
 fn addScope(sem: *Semantic, token_pos: TokenIndex) !void {
-    if (sem.scope_stack.items.len >= MAX_NUM_SCOPES) {
+    if (sem.scope_stack_len >= MAX_NUM_SCOPES) {
         return try sem.errors.append(sem.allocator, .{
             .tag = .too_many_scopes,
             .token_pos = token_pos,
         });
     }
 
-    sem.scope_stack.appendAssumeCapacity(0);
+    sem.scope_stack[sem.scope_stack_len] = @intCast(sem.scope_declarations.items.len);
+    sem.scope_stack_len += 1;
 }
 
 fn endScope(sem: *Semantic) void {
-    const count = sem.scope_stack.pop() orelse return;
+    sem.scope_stack_len -= 1;
 
-    for (0..count) |i| {
-        const symbol = sem.symbols.items[sem.symbols.items.len - i - 1];
-        _ = sem.symbol_table.swapRemove(symbol);
+    const start = sem.scope_stack[sem.scope_stack_len];
+    const end = sem.scope_declarations.items.len;
+
+    for (sem.scope_declarations.items[start .. end]) |i| {
+        const ident: u32 = @intCast(i);
+        _ = sem.symbol_table.swapRemove(ident);
     }
 }
 
-fn addSymbol(sem: *Semantic, ident: IdentId, kind: SymbolKind) !void {
-    try sem.symbols.append(sem.allocator, ident);
-    try sem.kinds.append(sem.allocator, kind);
+fn addDefinition(sem: *Semantic, ident: IdentId) !void {
+    if (sem.scope_stack_len == 0)
+        return;
+
+    try sem.scope_declarations.append(sem.allocator, ident);
 }
 
 // The last node of a post-traversal list
 // is the root node.
-pub fn analyze(allocator: Allocator, ast: *const Ast) !DecoratedAst {
+pub fn analyze(allocator: Allocator, ast: *const Ast, interner: *Interner) ![]Error {
     var sem: Semantic = .{
         .allocator = allocator,
         .ast = ast,
+        .interner = interner,
     };
+
     defer sem.deinit();
 
     const root_node = ast.nodes.get(ast.nodes.len - 1);
     const range = root_node.data.range;
-
-    try sem.scope_stack.ensureTotalCapacityPrecise(allocator, MAX_NUM_SCOPES);
 
     try sem.visitStmtList(range.start, range.len);
 
@@ -190,21 +175,14 @@ pub fn analyze(allocator: Allocator, ast: *const Ast) !DecoratedAst {
         sem.resolved_jumps.appendAssumeCapacity(ident_id);
     }
 
-    return .{
-        .decorated = .{
-            .symbols = try sem.symbols.toOwnedSlice(allocator),
-            .kinds = try sem.kinds.toOwnedSlice(allocator),
-            .jump_labels = try sem.resolved_jumps.toOwnedSlice(allocator),
-            .pool = try sem.interner.finalize(allocator),
-        },
-        .errors = try sem.errors.toOwnedSlice(allocator),
-    };
+    return try sem.errors.toOwnedSlice(allocator);
 }
 
 fn visitBlock(sem: *Semantic, token_pos: TokenIndex, start: u32, len: u32) !void {
     try sem.addScope(token_pos);
+    defer sem.endScope();
+
     try sem.visitStmtList(start, len);
-    sem.endScope();
 }
 
 fn visitStmtList(sem: *Semantic, start: u32, len: u32) !void {
@@ -306,17 +284,13 @@ fn visitVarDecl(sem: *Semantic, node: Node) !void {
         };
     }
 
-    try sem.addSymbol(ident_id, mutability);
     entity.value_ptr.* = mutability;
+    try sem.addDefinition(ident_id);
 
     sem.initializing_symbol = ident_id;
     defer sem.initializing_symbol = null;
 
     try sem.visitValue(decl.@"1");
-
-    const scope_depth = sem.scope_stack.items.len;
-    if (scope_depth != 0)
-        sem.scope_stack.items[scope_depth - 1] += 1;
 }
 
 fn visitAssign(sem: *Semantic, node: Node) !void {
@@ -350,7 +324,6 @@ fn visitAssign(sem: *Semantic, node: Node) !void {
         else => {},
     }
 
-    try sem.addSymbol(ident_id, kind);
     try sem.visitValue(assign.@"1");
 }
 
@@ -421,7 +394,7 @@ fn visitValue(sem: *Semantic, node_idx: NodeIndex) !void {
         .var_ident => {
             const name = sem.ast.source_file.tokenSlice(token_pos);
             const ident_id = try sem.interner.intern(sem.allocator, name);
-            const kind = sem.symbol_table.get(ident_id) orelse {
+            _ = sem.symbol_table.get(ident_id) orelse {
                 return sem.errors.append(sem.allocator, .{
                     .tag = .undeclared_var,
                     .token_pos = token_pos,
@@ -434,8 +407,6 @@ fn visitValue(sem: *Semantic, node_idx: NodeIndex) !void {
                     .token_pos = token_pos,
                 });
             }
-
-            try sem.addSymbol(ident_id, kind);
         },
         .string => {
             const text = sem.ast.source_file.tokenSlice(node.token_pos);
@@ -483,7 +454,6 @@ fn visitDialogue(sem: *Semantic, node: Node) !void {
         entity.value_ptr.* = .speaker;
     }
 
-    try sem.addSymbol(ident_id, .speaker);
     try sem.visitDialogueParts(start, range.len);
 }
 
@@ -537,7 +507,7 @@ fn visitLabel(sem: *Semantic, node: Node) !void {
     const label_name = sem.ast.source_file.tokenSlice(token_pos);
     const ident_id = try sem.interner.intern(sem.allocator, label_name);
 
-    if (sem.scope_stack.items.len != 0) {
+    if (sem.scope_stack_len != 0) {
         return sem.errors.append(sem.allocator, .{
             .tag = .invalid_label_scope,
             .token_pos = token_pos,
@@ -559,7 +529,6 @@ fn visitLabel(sem: *Semantic, node: Node) !void {
     }
 
     const entity = try sem.symbol_table.getOrPut(sem.allocator, ident_id);
-    try sem.addSymbol(ident_id, .label);
     entity.value_ptr.* = .label;
 
     try sem.visitBlock(node.token_pos, start, len);

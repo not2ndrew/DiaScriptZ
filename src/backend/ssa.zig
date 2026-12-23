@@ -14,9 +14,9 @@ const invalid_node = nod.invalid_node;
 const Ast = frontend.ast.Ast;
 
 const sem = middle.semantic;
-const Decorated = sem.DecoratedAst.Decorated;
 
 const in = middle.interner;
+const Interner = in.Interner;
 const IdentId = in.IdentId;
 const InternPool = in.InternPool;
 const Span = in.Span;
@@ -159,7 +159,7 @@ pub const Ssa = @This();
 
 allocator: Allocator,
 ast: *const Ast,
-decorated: *const Decorated,
+interner: *const Interner,
 
 blocks: std.MultiArrayList(Block) = .empty,
 instructions: std.ArrayList(Inst) = .empty,
@@ -178,8 +178,6 @@ block_states: std.ArrayList(BlockState) = .empty,
 
 current_block: u32 = 0,
 
-ident_ref: IdentId = 0,
-jump_ref: IdentId = 0,
 text_ref: u32 = 0,
 
 pub fn deinit(ssa: *Ssa) void {
@@ -223,16 +221,9 @@ pub fn generate(ssa: *Ssa) Error!GenSSA {
     };
 }
 
-fn nextIdent(ssa: *Ssa) IdentId {
-    const id = ssa.decorated.symbols[ssa.ident_ref];
-    ssa.ident_ref += 1;
-    return id;
-}
-
-fn nextJump(ssa: *Ssa) IdentId {
-    const id = ssa.decorated.jump_labels[ssa.jump_ref];
-    ssa.jump_ref += 1;
-    return id;
+fn getIdent(ssa: *Ssa, token_pos: TokenIndex) IdentId {
+    const name = ssa.ast.source_file.tokenSlice(token_pos);
+    return ssa.interner.getId(name) orelse unreachable;
 }
 
 fn nextText(ssa: *Ssa) u32 {
@@ -303,8 +294,8 @@ fn emit(ssa: *Ssa, tag: Inst.Tag, data: Inst.Data) Error!InstId {
     return inst_id;
 }
 
-fn emitJump(ssa: *Ssa) Error!InstId {
-    const ident_id = ssa.nextJump();
+fn emitJump(ssa: *Ssa, token_pos: TokenIndex) Error!InstId {
+    const ident_id = ssa.getIdent(token_pos);
 
     const jump_id = try ssa.emit(.jump, .{
         .jump = invalid_block,
@@ -345,12 +336,12 @@ fn evalValue(ssa: *Ssa, node: Node) Error!InstId {
             return ssa.emit(.constant, .{ .uint = num });
         },
         .var_ident => {
-            const ident = ssa.nextIdent();
+            const ident = ssa.getIdent(token_pos);
             return ssa.readVariable(ssa.current_block, ident);
         },
         .string => {
             const text_id = ssa.nextText();
-            const span = ssa.decorated.pool.text_spans[text_id];
+            const span = ssa.interner.text_spans.items[text_id];
             return ssa.emit(.text, .{
                 .range = .{ .start = span.start, .len = span.len }
             });
@@ -545,10 +536,12 @@ fn addStmt(ssa: *Ssa, node: Node) Error!void {
 }
 
 fn addStore(ssa: *Ssa, node: Node) Error!void {
-    const value_idx = node.data.node_and_node.@"1";
-    const ident = ssa.nextIdent();
+    const decl = node.data.node_and_node;
 
-    const value_node = ssa.ast.nodes.get(value_idx);
+    const ident_node = ssa.ast.nodes.get(decl.@"0");
+    const value_node = ssa.ast.nodes.get(decl.@"1");
+
+    const ident = ssa.getIdent(ident_node.token_pos);
     const value = try ssa.evalValue(value_node);
 
     try ssa.writeVariable(ssa.current_block, ident, value);
@@ -558,7 +551,7 @@ fn addArith(ssa: *Ssa, node: Node, comptime tag: Inst.Tag) Error!void {
     const value_idx = node.data.node_and_node.@"1";
     const value_node = ssa.ast.nodes.get(value_idx);
 
-    const ident = ssa.nextIdent();
+    const ident = ssa.getIdent(value_node.token_pos);
 
     const lhs = try ssa.readVariable(ssa.current_block, ident);
     const rhs = try ssa.evalValue(value_node);
@@ -581,7 +574,7 @@ fn addDialogue(ssa: *Ssa, node: Node) Error!void {
     var speaker: InstId = invalid_inst;
 
     if (speaker_node.tag != .anonymous) {
-        const ident_id = ssa.nextIdent();
+        const ident_id = ssa.getIdent(speaker_node.token_pos);
         speaker = try ssa.emit(.speaker, .{
             .ident = ident_id,
         });
@@ -603,7 +596,7 @@ fn addDialogueParts(ssa: *Ssa, start: u32, len: u32) Error!void {
     if (jump_idx == invalid_inst)
         return;
 
-    _ = try ssa.emitJump();
+    _ = try ssa.emitJump(ssa.ast.nodes.get(jump_idx).token_pos);
 
     const new_block = try ssa.createBlock();
     ssa.beginBlock(new_block);
@@ -613,7 +606,7 @@ fn addLabel(ssa: *Ssa, node: Node) Error!void {
     // Terminate the preceding block
     try ssa.ensureTerminator(ssa.current_block);
 
-    const label = ssa.nextIdent();
+    const label = ssa.getIdent(node.token_pos);
     const block = try ssa.createBlock();
     try ssa.jump_blocks.putNoClobber(ssa.allocator, label, block);
 
@@ -678,7 +671,7 @@ fn addBranch(ssa: *Ssa, node: Node) Error!void {
         if (else_reaches)
             try ssa.addPredecessor(merge_block, else_block);
     } else {
-        // The false condition reaches to the merge block directly.
+        // The else condition reaches to the merge block directly.
         try ssa.addPredecessor(merge_block, current);
     }
 
