@@ -75,6 +75,14 @@ pub const Inst = struct {
         constant,
         phi,
 
+        // Variables
+        // TODO: This may need changing because load
+        // relies on IdentId.
+        // Maybe, I can change load to InstId instead.
+        //
+        // Perform some tests to find out.
+        load, // Load identifier
+
         // Escape Scope
         exit, // Terminates Program
 
@@ -99,9 +107,9 @@ pub const Inst = struct {
         branch,
 
         // Dialogue
-        speaker,
         label,
-        text,
+        text, // Stores text
+        dialogue, // Displays speaker, text, and variables.
 
         // Choices
         choice_option,
@@ -137,6 +145,12 @@ pub const Inst = struct {
             cond: InstId,
             then_block: BlockId,
             else_block: BlockId,
+        },
+
+        dialogue: struct {
+            speaker: IdentId,
+            start: u32,
+            len: u32,
         },
 
         range: Span,
@@ -407,6 +421,8 @@ fn readVariable(ssa: *Ssa, block: BlockId, ident: IdentId) Error!InstId {
     const state = &ssa.block_states.items[block];
 
     if (state.definitions.get(ident)) |value| {
+        _ = try ssa.emit(.load, .{ .ident = ident });
+
         return value;
     }
 
@@ -547,26 +563,33 @@ fn addDialogue(ssa: *Ssa, node: Node) Error!void {
     const range = node.data.range;
 
     const speaker_node = ssa.ast.nodes.get(ssa.ast.extra_data[range.start]);
-    var speaker: InstId = invalid_inst;
+    var speaker: IdentId = invalid_inst;
 
-    if (speaker_node.tag != .anonymous) {
-        const ident_id = ssa.getIdent(speaker_node.token_pos);
-        speaker = try ssa.emit(.speaker, .{
-            .ident = ident_id,
-        });
-    }
+    if (speaker_node.tag != .anonymous)
+        speaker = ssa.getIdent(speaker_node.token_pos);
 
-    return try ssa.addDialogueParts(range.start, range.len);
-}
+    const start: u32 = @intCast(ssa.instructions.items.len);
+    const end = range.start + range.len;
 
-fn addDialogueParts(ssa: *Ssa, start: u32, len: u32) Error!void {
-    const end = start + len;
-    for (start + 1..end - 1) |idx| {
-        const text_idx = ssa.ast.extra_data[idx];
+    // Handle dialogue parts
+    for (range.start + 1 .. end - 1) |i| {
+        const text_idx = ssa.ast.extra_data[i];
         const text_node = ssa.ast.nodes.get(text_idx);
         _ = try ssa.evalValue(text_node);
     }
 
+    // Do -1 to exclude the dialogue instruction itself.
+    const len: u32 = @intCast(ssa.instructions.items.len - start - 1);
+
+    _ = try ssa.emit(.dialogue, .{
+        .dialogue = .{
+            .speaker = speaker,
+            .start = start,
+            .len = len,
+        }
+    });
+
+    // Generate optional jump after dialogue
     const jump_idx = ssa.ast.extra_data[end - 1];
 
     if (jump_idx == invalid_inst)

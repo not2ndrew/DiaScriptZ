@@ -1,7 +1,2 @@
-var x = 0
-
-~ label
-   var y = 2
-end
-
-var j = 0
+const x = 0
+Bob: Hello { x } World

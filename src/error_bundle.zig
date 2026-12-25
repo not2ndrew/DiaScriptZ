@@ -330,6 +330,11 @@ fn printInst(w: *std.Io.Writer, insts: []const Inst, extra: []InstId, inst_idx: 
             }
         },
 
+        .load => {
+            try w.print("%{d} = load ident{d}", .{ inst_idx, inst.data.ident });
+
+        },
+
         .exit => try w.writeAll("exit"),
         
         .text => {
@@ -340,9 +345,16 @@ fn printInst(w: *std.Io.Writer, insts: []const Inst, extra: []InstId, inst_idx: 
             });
         },
 
-        .speaker => {
-            try w.print("%{d} = speaker ident{d}", .{inst_idx, inst.data.ident});
+        .dialogue => {
+            const dialogue = inst.data.dialogue;
+            const end = dialogue.start + dialogue.len;
+
+            try w.print("%{d} = dialogue ident{d}, [%{d} .. %{d}]", .{
+                inst_idx, dialogue.speaker, dialogue.start, end
+            });
+
         },
+
         .add,
         .sub,
         .mul,
