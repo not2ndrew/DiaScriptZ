@@ -3,6 +3,7 @@ const std = @import("std");
 const Allocator = std.mem.Allocator;
 
 pub const IdentId = u32;
+pub const invalid_ident = std.math.maxInt(IdentId);
 
 pub const Span = struct {
     start: u32,

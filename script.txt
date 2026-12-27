@@ -1,2 +1,7 @@
-const x = 0
-Bob: Hello { x } World
+// Here, the variable x is loaded and used.
+var x = 2
+_ : Choose { x } options
+
+// Here, the variable y is loaded and NOT used.
+var y = 0
+y += 1

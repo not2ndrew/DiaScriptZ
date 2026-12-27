@@ -20,6 +20,7 @@ const Interner = in.Interner;
 const IdentId = in.IdentId;
 const InternPool = in.InternPool;
 const Span = in.Span;
+const MAX_NUM_CHOICES = sem.MAX_NUM_CHOICES;
 
 const Error = Allocator.Error;
 
@@ -40,6 +41,12 @@ pub const Block = struct {
 pub const UnresolvedJump = struct {
     ident_id: IdentId,
     jump_id: InstId,
+};
+
+pub const Choice = struct {
+    block: BlockId,
+    start: u32,
+    len: u32,
 };
 
 // TODO: Since we are handling removal of phi nodes
@@ -152,6 +159,8 @@ pub const Inst = struct {
             start: u32,
             len: u32,
         },
+
+        choice: Choice,
 
         range: Span,
     };
@@ -502,6 +511,31 @@ fn stmtList(ssa: *Ssa, start: u32, len: u32) Error!void {
             i += 1;
             continue;
         }
+
+        try ssa.handleChoiceBlock(&i, end);
+    }
+}
+
+fn handleChoiceBlock(ssa: *Ssa, i: *u32, end: u32) Error!void {
+    var choices: [MAX_NUM_CHOICES]Choice = undefined;
+    var choice_idx: u3 = 0;
+    // Generate all choice text.
+    while (i.* < end) {
+        const idx = i.*;
+        const node_idx = ssa.ast.extra_data[idx];
+        const node = ssa.ast.nodes.get(node_idx);
+
+        if (node.tag != .choice)
+            break;
+
+        choices[choice_idx] = try ssa.addChoiceText(node);
+        choice_idx += 1;
+        i.* += 1;
+    }
+
+    // Create block of choice instructions
+    for (0 .. choice_idx) |idx| {
+        _ = try ssa.emit(.choice, .{ .choice = choices[idx] });
     }
 }
 
@@ -540,10 +574,12 @@ fn addStore(ssa: *Ssa, node: Node) Error!void {
 }
 
 fn addArith(ssa: *Ssa, node: Node, comptime tag: Inst.Tag) Error!void {
+    const ident_idx = node.data.node_and_node.@"0";
     const value_idx = node.data.node_and_node.@"1";
+    const ident_node = ssa.ast.nodes.get(ident_idx);
     const value_node = ssa.ast.nodes.get(value_idx);
 
-    const ident = ssa.getIdent(value_node.token_pos);
+    const ident = ssa.getIdent(ident_node.token_pos);
 
     const lhs = try ssa.readVariable(ssa.current_block, ident);
     const rhs = try ssa.evalValue(value_node);
@@ -571,15 +607,10 @@ fn addDialogue(ssa: *Ssa, node: Node) Error!void {
     const start: u32 = @intCast(ssa.instructions.items.len);
     const end = range.start + range.len;
 
-    // Handle dialogue parts
-    for (range.start + 1 .. end - 1) |i| {
-        const text_idx = ssa.ast.extra_data[i];
-        const text_node = ssa.ast.nodes.get(text_idx);
-        _ = try ssa.evalValue(text_node);
-    }
+    try ssa.addDialogueParts(range.start, end);
 
-    // Do -1 to exclude the dialogue instruction itself.
-    const len: u32 = @intCast(ssa.instructions.items.len - start - 1);
+    // Use -1 to exclude the dialogue instruction itself.
+    const len: u32 = @intCast(ssa.instructions.items.len - start);
 
     _ = try ssa.emit(.dialogue, .{
         .dialogue = .{
@@ -601,6 +632,14 @@ fn addDialogue(ssa: *Ssa, node: Node) Error!void {
     ssa.beginBlock(new_block);
 }
 
+fn addDialogueParts(ssa: *Ssa, start: u32, end: u32) Error!void {
+    for (start + 1 .. end - 1) |i| {
+        const text_idx = ssa.ast.extra_data[i];
+        const text_node = ssa.ast.nodes.get(text_idx);
+        _ = try ssa.evalValue(text_node);
+    }
+}
+
 fn addLabel(ssa: *Ssa, node: Node) Error!void {
     // Terminate the preceding block
     try ssa.ensureTerminator(ssa.current_block);
@@ -611,6 +650,21 @@ fn addLabel(ssa: *Ssa, node: Node) Error!void {
 
     const range = node.data.range;
     try ssa.buildBlock(block, range.start, range.len);
+}
+
+// TODO: Replace invalid_block with actual destination.
+fn addChoiceText(ssa: *Ssa, node: Node) Error!Choice {
+    const range = node.data.range;
+    const start: u32 = @intCast(ssa.instructions.items.len);
+    try ssa.addDialogueParts(range.start, range.start + range.len);
+
+    const len: u32 = @intCast(ssa.instructions.items.len - start);
+
+    return .{
+        .block = invalid_block,
+        .start = start,
+        .len = len,
+    };
 }
 
 // TODO: If the only difference between ssa and SSA is the phi node

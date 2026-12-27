@@ -1,7 +1,7 @@
 const std = @import("std");
-const Semantic = @import("middle").semantic.Semantic;
 const frontend = @import("frontend");
-const ssa = @import("backend").ssa;
+const middle = @import("middle");
+const backend = @import("backend");
 
 const SourceFile = frontend.source_file.SourceFile;
 
@@ -14,11 +14,16 @@ const Ast = frontend.ast.Ast;
 
 const Tokens = std.MultiArrayList(Token).Slice;
 
+const Semantic = middle.semantic.Semantic;
+
+const ssa = backend.ssa;
 const Block = ssa.Block;
 const Blocks = std.MultiArrayList(Block).Slice;
 const Inst = ssa.Inst;
 const InstId = ssa.InstId;
 const invalid_block = ssa.invalid_block;
+
+const invalid_ident = backend.ssa.invalid_inst;
 
 const Allocator = std.mem.Allocator;
 const Writer = std.Io.Writer;
@@ -347,12 +352,15 @@ fn printInst(w: *std.Io.Writer, insts: []const Inst, extra: []InstId, inst_idx: 
 
         .dialogue => {
             const dialogue = inst.data.dialogue;
-            const end = dialogue.start + dialogue.len;
+            // Use -1 to exclude the end
+            const end = dialogue.start + dialogue.len - 1;
+            try w.print("%{d} = dialogue ", .{inst_idx});
 
-            try w.print("%{d} = dialogue ident{d}, [%{d} .. %{d}]", .{
-                inst_idx, dialogue.speaker, dialogue.start, end
-            });
+            if (dialogue.speaker != invalid_ident) {
+                try w.print("ident{d}, ", .{dialogue.speaker});
+            }
 
+            try w.print("[%{d} .. %{d}]", .{ dialogue.start, end });
         },
 
         .add,
@@ -387,14 +395,18 @@ fn printInst(w: *std.Io.Writer, insts: []const Inst, extra: []InstId, inst_idx: 
             if (branch.else_block != invalid_block)
                 try w.print(", block{d}", .{ branch.else_block });
         },
-        .choice_option => {
-            try w.writeAll("choice_option");
-        },
         .choice => {
-            try w.print("%{d} = choice {d}", .{
-                inst_idx,
-                inst.data.uint,
-            });
+            const choice = inst.data.choice;
+            // Use -1 to exclude end.
+            const end = choice.start + choice.len - 1;
+
+            try w.print("%{d} = choice ", .{inst_idx});
+
+            if (choice.block != invalid_block) {
+                try w.print("block{d}, ", .{choice.block});
+            }
+
+            try w.print("[%{d} .. %{d}]", .{ choice.start, end });
         },
         // TODO: I need the predecessor blocks so I can retrieve its instruction.
         .phi => {
