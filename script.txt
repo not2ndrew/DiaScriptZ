@@ -5,3 +5,5 @@ _ : Choose { x } options
 // Here, the variable y is loaded and NOT used.
 var y = 0
 y += 1
+
+// Instead of load instruction, create an interpolation instruction.

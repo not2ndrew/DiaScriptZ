@@ -82,14 +82,6 @@ pub const Inst = struct {
         constant,
         phi,
 
-        // Variables
-        // TODO: This may need changing because load
-        // relies on IdentId.
-        // Maybe, I can change load to InstId instead.
-        //
-        // Perform some tests to find out.
-        load, // Load identifier
-
         // Escape Scope
         exit, // Terminates Program
 
@@ -117,6 +109,7 @@ pub const Inst = struct {
         label,
         text, // Stores text
         dialogue, // Displays speaker, text, and variables.
+        interpolate, // Convert an SSA value into its text representation.
 
         // Choices
         choice_option,
@@ -129,6 +122,11 @@ pub const Inst = struct {
         uint: u8,
         ident: IdentId,
         jump: BlockId,
+
+        unary: struct {
+            token: TokenIndex,
+            value: InstId,
+        },
 
         phi: struct {
             start: u32,
@@ -430,8 +428,6 @@ fn readVariable(ssa: *Ssa, block: BlockId, ident: IdentId) Error!InstId {
     const state = &ssa.block_states.items[block];
 
     if (state.definitions.get(ident)) |value| {
-        _ = try ssa.emit(.load, .{ .ident = ident });
-
         return value;
     }
 
@@ -636,7 +632,16 @@ fn addDialogueParts(ssa: *Ssa, start: u32, end: u32) Error!void {
     for (start + 1 .. end - 1) |i| {
         const text_idx = ssa.ast.extra_data[i];
         const text_node = ssa.ast.nodes.get(text_idx);
-        _ = try ssa.evalValue(text_node);
+        const value = try ssa.evalValue(text_node);
+
+        if (text_node.tag != .string) {
+            _ = try ssa.emit(.interpolate, .{
+                .unary = .{
+                    .token = text_node.token_pos,
+                    .value = value
+                }
+            });
+        }
     }
 }
 

@@ -335,9 +335,8 @@ fn printInst(w: *std.Io.Writer, insts: []const Inst, extra: []InstId, inst_idx: 
             }
         },
 
-        .load => {
-            try w.print("%{d} = load ident{d}", .{ inst_idx, inst.data.ident });
-
+        .interpolate => {
+            try w.print("%{d} = interpolate %{d}", .{ inst_idx, inst.data.unary.value });
         },
 
         .exit => try w.writeAll("exit"),
